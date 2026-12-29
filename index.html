@@ -110,14 +110,12 @@ progress{margin:8px 0 0}aside .meta{margin-top:6px}
  <div class="top"><strong id="authTitle">跨设备同步</strong><button id="closeAuth">关闭</button></div>
  <div id="guestPanel">
   <form id="credentials" method="post">
-   <label id="legacyField" hidden>原登录码<input id="code" type="password" autocomplete="off" placeholder="原账号的 64 位登录码"></label>
    <label>用户名<input id="username" name="username" autocomplete="username" required maxlength="32" placeholder="2–32 位中英文、数字、下划线或短横线"></label>
-   <label id="oldField" hidden>当前密码<input id="old" type="password" autocomplete="current-password"></label>
-   <label><span id="pwdLabel">密码</span><input id="password" name="password" type="password" autocomplete="current-password" minlength="10" maxlength="128" required placeholder="10–128 个字符"></label>
+   <label id="oldField" hidden>当前密码<input id="old" minlength="6" maxlength="128" type="password" autocomplete="current-password"></label>
+   <label><span id="pwdLabel">密码</span><input id="password" name="password" type="password" autocomplete="current-password" minlength="6" maxlength="128" required placeholder="6–128 个字符"></label>
    <p id="tip"></p>
    <div class="row"><button class="primary" id="signIn" type="submit">登录</button><button type="button" id="createAccount">注册新账号</button></div>
   </form>
-  <button id="bind" style="margin-top:12px">原登录码用户 · 绑定用户名</button>
  </div>
  <div id="mergePanel" hidden>
   <p id="mergeInfo"></p>
@@ -10187,7 +10185,7 @@ if(onlineSite){
 const serialize=()=>JSON.stringify({version:1,entries:[...state]});
 function status(msg){
  $('#account').textContent=user?'我的账号':'登录同步';
- $('#syncStatus').textContent=user?(user.name||'旧码账号')+' · '+msg:'访客 · 仅保存在本机';
+ $('#syncStatus').textContent=user?(user.name||'已登录')+' · '+msg:'访客 · 仅保存在本机';
 }
 function dirty(){return user&&[...state].some(([k,v])=>user.base.get(k)!==v)}
 function cache(){
@@ -10254,25 +10252,23 @@ function panel(name){
 }
 function form(kind){
  action=kind;panel('guestPanel');
- const change=kind==='password',bind=kind==='bind',login=kind==='login';
+ const change=kind==='password',login=kind==='login';
  $('#credentials').reset();
  $('#username').readOnly=change;
  $('#username').value=change?user.name:'';
  $('#oldField').hidden=!change;$('#old').required=change;
- $('#legacyField').hidden=!bind||!!user;$('#code').required=!$('#legacyField').hidden;
  $('#password').autocomplete=login?'current-password':'new-password';
  $('#pwdLabel').textContent=login?'密码':'新密码';
- $('#signIn').textContent={login:'登录',register:'注册',bind:'确认绑定',password:'修改密码'}[kind];
+ $('#signIn').textContent={login:'登录',register:'注册',password:'修改密码'}[kind];
  $('#createAccount').hidden=!!user;
  $('#createAccount').textContent=login?'注册新账号':'返回登录';
- $('#bind').hidden=!login;
- $('#tip').textContent=login?'首次使用请注册，原账号请用下方登录码绑定入口。':
- change?'修改后其他设备需要重新登录。':(bind?'保留原进度，绑定后旧码立即失效。':'')+'用户名不区分大小写。请保存密码，目前不支持找回。';
+ $('#tip').textContent=login?'首次使用请注册。':
+ change?'修改后其他设备需要重新登录。':'用户名不区分大小写。请保存密码，目前不支持找回。';
 }
 $('#account').onclick=()=>{
  if(user){
-   panel('userPanel');$('#who').textContent=user.name?'当前账号 · '+user.name:'旧码账号 · 绑定后可使用密码登录';
-   $('#manage').textContent=user.name?'修改密码':'绑定用户名和密码';
+   panel('userPanel');$('#who').textContent=user.name?'当前账号 · '+user.name:'当前账号';
+   $('#manage').hidden=!user.name;
  }else form('login');
  $('#auth').showModal();
 };
@@ -10280,8 +10276,7 @@ function revoke(code){if(code?.startsWith('s.'))return request('logout',code).ca
 $('#auth').onclose=()=>{attempt++;revoke(staged?.code);staged=null;$('#credentials').reset()};
 $('#closeAuth').onclick=()=>$('#auth').close();
 $('#createAccount').onclick=()=>form(action==='login'?'register':'login');
-$('#bind').onclick=()=>form('bind');
-$('#manage').onclick=()=>form(user.name?'password':'bind');
+$('#manage').onclick=()=>form('password');
 $('#credentials').onsubmit=async e=>{
  e.preventDefault();
  const n=++attempt;
@@ -10289,7 +10284,7 @@ $('#credentials').onsubmit=async e=>{
  $('#authError').textContent='正在连接…';
  $('#signIn').disabled=true;
  try{
-   const code=user?.code||(kind==='bind'?$('#code').value.trim():'');
+   const code=user?.code||'';
    const r=await request(kind,code,{name:$('#username').value,password:$('#password').value,old:$('#old').value});
    if(n!==attempt){revoke(r.token);return}
    $('#credentials').reset();
@@ -10301,7 +10296,7 @@ $('#credentials').onsubmit=async e=>{
    $('#mergeInfo').textContent=r.name+' · 云端有 '+r.entries.length+' 条记录。';
    panel('mergePanel');
  }catch(e){
-   if(n===attempt)$('#authError').textContent=({'400':'请检查用户名格式和密码长度。','401':kind==='bind'?'登录码无效或已绑定。':'用户名或密码不正确。','409':'用户名已使用或暂时无法注册。','429':'尝试次数过多，请五分钟后重试。'})[e.message]||'连接失败，请稍后重试。';
+   if(n===attempt)$('#authError').textContent=({'400':'请检查用户名格式，密码须为 6–128 个字符。','401':'用户名或密码不正确。','409':'用户名已使用或暂时无法注册。','429':'尝试次数过多，请五分钟后重试。'})[e.message]||'连接失败，请稍后重试。';
  }finally{$('#signIn').disabled=false}
 };
 function activate(merge){
