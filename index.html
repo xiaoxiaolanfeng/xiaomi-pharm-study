@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src https://xiaomi-pharm-study.xiaoxiaolanfeng23083.chatgpt.site; form-action 'none'; base-uri 'none'">
 <title>小咪复习站</title>
 <style>
 *{box-sizing:border-box}
@@ -64,6 +64,14 @@ footer{padding-bottom:32px}
 footer button{font-size:14px;background:transparent;padding:6px 10px}
 #warning{background:#ffeaa5;color:#653416;text-align:center}
 #menu{display:none}
+dialog{border:1px solid var(--line);border-radius:18px;color:var(--ink);padding:22px;width:min(440px,92vw)}
+dialog::backdrop{background:#0c2a2888}
+dialog input{width:100%;cursor:text;margin:10px 0}
+dialog p{font-size:15px;line-height:1.7}
+#cloudbar{margin-top:12px;font-size:14px}
+#cloudbar button{padding:5px 10px}
+#authError{color:#a02121}
+[hidden]{display:none!important}
 .empty{padding:48px 0;text-align:center}
 @media(max-width:800px){
 .wrap{padding:0 14px}.grid{display:block;margin:14px 0}
@@ -88,11 +96,36 @@ progress{margin:8px 0 0}aside .meta{margin-top:6px}
 </svg>小咪复习站</div><select id="course" aria-label="选择课程"></select></div>
 <nav aria-label="学习模式"></nav></div></header>
 <div id="warning" role="status"></div>
+<div class="wrap top" id="cloudbar" hidden>
+ <span id="syncStatus" role="status">访客 · 仅保存在本机</span>
+ <button class="soft" id="account">登录同步</button>
+</div>
+
 <div class="wrap"><div class="grid">
 <aside><select id="chapter" aria-label="选择章节"></select><button id="menu">目录</button>
 <div id="stats"></div><div class="list"></div></aside>
 <main></main></div>
 <footer class="actions"><span id="source"></span><div class="row"><button id="save">导出进度</button><button id="load">恢复进度</button><input hidden type="file" accept=".json" id="file"></div></footer></div>
+<dialog id="auth">
+ <div class="top"><strong id="authTitle">跨设备同步</strong><button id="closeAuth">关闭</button></div>
+ <div id="guestPanel">
+  <p>首次使用请创建账号。在其他设备输入同一个登录码，即可同步已读进度、练习结果、错题和重点。访客记录单独保留。</p>
+  <label>个人登录码<input id="code" type="password" autocomplete="off" placeholder="粘贴 64 位登录码"></label>
+  <div class="row"><button class="primary" id="signIn">登录</button><button id="createAccount">创建账号</button></div>
+ </div>
+ <div id="mergePanel" hidden>
+  <p id="mergeInfo"></p>
+  <p>合并只补充云端没有的条目。相同条目保留云端记录，访客原件仍在本机。</p>
+  <div class="row"><button id="merge" class="primary">合并访客记录</button><button id="cloudOnly">只用云端</button></div>
+ </div>
+ <div id="userPanel" hidden>
+  <p>本标签页保持登录。换设备或关闭前请妥善保存登录码。持码人可读写账号，遗失无法找回。</p>
+  <button id="showCode">查看登录码</button>
+  <input readonly hidden id="myCode" aria-label="本人登录码">
+  <div class="row"><button id="retry" class="primary">立即同步</button><button id="logout">退出登录</button></div>
+ </div>
+ <p id="authError" role="alert"></p>
+</dialog>
 <script id="data" type="application/json">[
   {
     "version": 1,
@@ -10127,10 +10160,131 @@ function decode(raw){
  if(data.version!==1||!Array.isArray(data.entries))throw Error();
  return new Map(data.entries.filter(([k,v])=>typeof k==='string'&&(typeof v==='string'||typeof v==='boolean')));
 }
-let state=new Map();
-try{const raw=localStorage.getItem(storage);if(raw)state=decode(raw)}catch{warn()}
+const onlineSite=location.origin==='https://xiaoxiaolanfeng.github.io'&&location.pathname.startsWith('/xiaomi-pharm-study/');
+const endpoint='https://xiaomi-pharm-study.xiaoxiaolanfeng23083.chatgpt.site';
+const sessionKey='xiaomi.cloud.v1';
+let state=new Map(),user=null,staged=null,attempt=0,timer;
+function guest(){
+ state=new Map();
+ try{const raw=localStorage.getItem(storage);if(raw)state=decode(raw)}catch{warn()}
+}
+guest();
+if(onlineSite){
+ $('#cloudbar').hidden=false;
+ try{
+   const saved=JSON.parse(sessionStorage.getItem(sessionKey));
+   if(saved&&/^[0-9a-f]{64}$/.test(saved.code)){
+     state=new Map(saved.entries);
+     user={code:saved.code,base:new Map(saved.base),rev:saved.rev};
+   }
+ }catch{warn()}
+}
 const serialize=()=>JSON.stringify({version:1,entries:[...state]});
-function persist(){try{localStorage.setItem(storage,serialize())}catch{warn()}}
+function status(msg){
+ $('#account').textContent=user?'我的账号':'登录同步';
+ $('#syncStatus').textContent=user?'账号 '+user.code.slice(-4)+' · '+msg:'访客 · 仅保存在本机';
+}
+function dirty(){return user&&[...state].some(([k,v])=>user.base.get(k)!==v)}
+function cache(){
+ try{sessionStorage.setItem(sessionKey,JSON.stringify({code:user.code,base:[...user.base],rev:user.rev,entries:[...state]}))}
+ catch{warn()}
+}
+function persist(){
+ if(!user){try{localStorage.setItem(storage,serialize())}catch{warn()}return}
+ cache();
+ if(dirty()){
+   status('等待同步');clearTimeout(timer);timer=setTimeout(sync,500);
+ }
+}
+async function request(path,code,data={}){
+ const headers={'Content-Type':'application/json'};
+ if(code)headers.Authorization='Bearer '+code;
+ const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),12000);
+ try{
+   const r=await fetch(endpoint+'/'+path,{method:'POST',headers,body:JSON.stringify(data),
+    signal:controller.signal,redirect:'error',credentials:'omit',referrerPolicy:'no-referrer'});
+   if(!r.ok)throw new Error(String(r.status));
+   return await r.json();
+ }finally{clearTimeout(timeout)}
+}
+async function sync(){
+ const current=user;
+ if(!current||current.busy)return;
+ current.busy=true;
+ status('同步中…');
+ try{
+   const remote=await request('read',current.code);
+   if(user!==current)return;
+   const cloud=new Map(remote.entries),draft=new Map(cloud),snapshot=new Map(state);
+   let changed=false,conflict=false;
+   for(const [k,v] of snapshot){
+     if(v===current.base.get(k)||v===cloud.get(k))continue;
+     if(cloud.has(k)&&cloud.get(k)!==current.base.get(k)){conflict=true;continue}
+     draft.set(k,v);changed=true;
+   }
+   const result=changed?await request('write',current.code,{rev:remote.rev,entries:[...draft]}):remote;
+   if(user!==current)return;
+   current.rev=result.rev;current.base=draft;
+   const updated=new Map(draft);
+   for(const [k,v] of state)if(snapshot.get(k)!==v)updated.set(k,v);
+   const refresh=[...updated].some(([k,v])=>state.get(k)!==v);
+   state=updated;cache();
+   if(refresh){
+     if(mode===2||mode===3&&!submitted)switchMode(mode,queue[index]?.id);
+     else render();
+   }
+   if(conflict)current.conflict=true;
+   status(dirty()?'等待同步':current.conflict?'已同步 · 冲突项保留云端':'已同步');
+ }catch(err){
+   if(user===current)status(err.message==='401'?'登录失效，请退出后重新登录':err.message==='413'?'数据过大，请导出备份':'未同步 · 将自动重试');
+ }finally{
+   current.busy=false;
+   if(current===user){clearTimeout(timer);timer=setTimeout(sync,dirty()?4000:20000)}
+ }
+}
+function panel(name){
+ for(const id of ['guestPanel','mergePanel','userPanel'])$('#'+id).hidden=id!==name;
+ $('#authError').textContent='';$('#myCode').hidden=true;$('#myCode').value='';
+}
+$('#account').onclick=()=>{panel(user?'userPanel':'guestPanel');$('#auth').showModal()};
+$('#auth').onclose=()=>{attempt++;staged=null;$('#code').value='';$('#myCode').value='';$('#myCode').hidden=true};
+$('#closeAuth').onclick=()=>$('#auth').close();
+async function login(create){
+ const n=++attempt;
+ $('#authError').textContent='正在连接…';
+ try{
+   const code=create?(await request('create')).code:$('#code').value.trim();
+   if(!/^[a-f0-9]{64}$/.test(code))throw Error('401');
+   const remote=await request('read',code);
+   if(n!==attempt)return;
+   staged={code,rev:remote.rev,base:new Map(remote.entries),create};
+   $('#mergeInfo').textContent=(create?'新账号已创建，下一步请保存登录码。':'登录成功。')+'云端有 '+remote.entries.length+' 条记录。';
+   panel('mergePanel');
+ }catch(e){if(n===attempt)$('#authError').textContent=e.message==='401'?'登录码无效，请检查后重试。':'连接失败，请稍后再试。'}
+}
+$('#createAccount').onclick=()=>login(true);
+$('#signIn').onclick=()=>login(false);
+function activate(merge){
+ const local=state;
+ user=staged;staged=null;state=new Map(user.base);
+ if(merge)for(const [k,v] of local)if(!state.has(k))state.set(k,v);
+ $('#code').value='';panel('userPanel');
+ if(user.create)$('#showCode').click();else $('#auth').close();
+ resume();sync();
+}
+$('#merge').onclick=()=>activate(true);
+$('#cloudOnly').onclick=()=>activate(false);
+$('#showCode').onclick=()=>{$('#myCode').hidden=false;$('#myCode').value=user.code;$('#myCode').select()};
+$('#retry').onclick=()=>{user.conflict=false;sync();$('#auth').close()};
+$('#logout').onclick=()=>{
+ if(dirty()&&!confirm('仍有未同步记录。退出会丢弃这些修改，确定退出？'))return;
+ clearTimeout(timer);user=null;
+ try{sessionStorage.removeItem(sessionKey)}catch{warn()}
+ $('#auth').close();guest();status();resume();
+};
+addEventListener('online',sync);
+addEventListener('beforeunload',e=>{if(dirty()){e.preventDefault();e.returnValue=''}});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)sync()});
 $('#save').onclick=()=>{
  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([serialize()],{type:'application/json'}));
  a.download='小咪复习进度.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
@@ -10138,17 +10292,22 @@ $('#save').onclick=()=>{
 $('#load').onclick=()=>$('#file').click();
 $('#file').onchange=async e=>{
  const file=e.target.files[0];if(!file)return;
+ const owner=user;
  try{
    const backup=decode(await file.text());
+   if(owner!==user)return;
    if(confirm('用备份覆盖同一条目的进度？其他记录会保留。')){
-     for(const [k,v] of backup)state.set(k,v);persist();location.reload();
+     for(const [k,v] of backup)state.set(k,v);persist();if(user){resume();sync()}else location.reload();
    }
  }catch{alert('无法读取此进度文件')}finally{e.target.value=''}
 };
 const identity=d=>JSON.stringify([d.course.id,d.chapter.id]);
-const previous=db.find(d=>identity(d)===state.get('last'))
+function resume(){
+ ch=db.find(d=>identity(d)===state.get('last'))
   ||db.find(d=>state.has(JSON.stringify([d.course.id,d.chapter.id,'cursor',0])));
-let ch=previous||db[0],mode=0,queue=[],index=0,selected=[],submitted=false,back=null;
+ ch=ch||db[0];switchMode(0);
+}
+let ch,mode=0,queue=[],index=0,selected=[],submitted=false,back=null;
 const key=(kind,id='')=>JSON.stringify([ch.course.id,ch.chapter.id,kind,id]);
 const get=(kind,id)=>state.get(key(kind,id));
 function put(kind,id,value){state.set(key(kind,id),value);persist()}
@@ -10293,6 +10452,6 @@ function render(){
  }else if(mode%2)exercise(card,queue[index]);
  else read(card,queue[index]);
 }
-switchMode(0);
+resume();status('正在连接…');if(user)sync();
 </script>
 </html>
