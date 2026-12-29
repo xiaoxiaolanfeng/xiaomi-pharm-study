@@ -109,9 +109,15 @@ progress{margin:8px 0 0}aside .meta{margin-top:6px}
 <dialog id="auth">
  <div class="top"><strong id="authTitle">跨设备同步</strong><button id="closeAuth">关闭</button></div>
  <div id="guestPanel">
-  <p>首次使用请创建账号。在其他设备输入同一个登录码，即可同步已读进度、练习结果、错题和重点。访客记录单独保留。</p>
-  <label>个人登录码<input id="code" type="password" autocomplete="off" placeholder="粘贴 64 位登录码"></label>
-  <div class="row"><button class="primary" id="signIn">登录</button><button id="createAccount">创建账号</button></div>
+  <form id="credentials" method="post">
+   <label id="legacyField" hidden>原登录码<input id="code" type="password" autocomplete="off" placeholder="原账号的 64 位登录码"></label>
+   <label>用户名<input id="username" name="username" autocomplete="username" required maxlength="32" placeholder="2–32 位中英文、数字、下划线或短横线"></label>
+   <label id="oldField" hidden>当前密码<input id="old" type="password" autocomplete="current-password"></label>
+   <label><span id="pwdLabel">密码</span><input id="password" name="password" type="password" autocomplete="current-password" minlength="10" maxlength="128" required placeholder="10–128 个字符"></label>
+   <p id="tip"></p>
+   <div class="row"><button class="primary" id="signIn" type="submit">登录</button><button type="button" id="createAccount">注册新账号</button></div>
+  </form>
+  <button id="bind" style="margin-top:12px">原登录码用户 · 绑定用户名</button>
  </div>
  <div id="mergePanel" hidden>
   <p id="mergeInfo"></p>
@@ -119,9 +125,8 @@ progress{margin:8px 0 0}aside .meta{margin-top:6px}
   <div class="row"><button id="merge" class="primary">合并访客记录</button><button id="cloudOnly">只用云端</button></div>
  </div>
  <div id="userPanel" hidden>
-  <p>本标签页保持登录。换设备或关闭前请妥善保存登录码。持码人可读写账号，遗失无法找回。</p>
-  <button id="showCode">查看登录码</button>
-  <input readonly hidden id="myCode" aria-label="本人登录码">
+  <p id="who"></p>
+  <button id="manage">修改密码</button>
   <div class="row"><button id="retry" class="primary">立即同步</button><button id="logout">退出登录</button></div>
  </div>
  <p id="authError" role="alert"></p>
@@ -10173,20 +10178,20 @@ if(onlineSite){
  $('#cloudbar').hidden=false;
  try{
    const saved=JSON.parse(sessionStorage.getItem(sessionKey));
-   if(saved&&/^[0-9a-f]{64}$/.test(saved.code)){
+   if(saved&&/^(?:s\.)?[0-9a-f]{64}$/.test(saved.code)){
      state=new Map(saved.entries);
-     user={code:saved.code,base:new Map(saved.base),rev:saved.rev};
+     user={code:saved.code,name:saved.name,base:new Map(saved.base),rev:saved.rev};
    }
  }catch{warn()}
 }
 const serialize=()=>JSON.stringify({version:1,entries:[...state]});
 function status(msg){
  $('#account').textContent=user?'我的账号':'登录同步';
- $('#syncStatus').textContent=user?'账号 '+user.code.slice(-4)+' · '+msg:'访客 · 仅保存在本机';
+ $('#syncStatus').textContent=user?(user.name||'旧码账号')+' · '+msg:'访客 · 仅保存在本机';
 }
 function dirty(){return user&&[...state].some(([k,v])=>user.base.get(k)!==v)}
 function cache(){
- try{sessionStorage.setItem(sessionKey,JSON.stringify({code:user.code,base:[...user.base],rev:user.rev,entries:[...state]}))}
+ try{sessionStorage.setItem(sessionKey,JSON.stringify({code:user.code,name:user.name,base:[...user.base],rev:user.rev,entries:[...state]}))}
  catch{warn()}
 }
 function persist(){
@@ -10202,7 +10207,7 @@ async function request(path,code,data={}){
  const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),12000);
  try{
    const r=await fetch(endpoint+'/'+path,{method:'POST',headers,body:JSON.stringify(data),
-    signal:controller.signal,redirect:'error',credentials:'omit',referrerPolicy:'no-referrer'});
+    keepalive:path==='logout',signal:controller.signal,redirect:'error',credentials:'omit',referrerPolicy:'no-referrer'});
    if(!r.ok)throw new Error(String(r.status));
    return await r.json();
  }finally{clearTimeout(timeout)}
@@ -10242,43 +10247,75 @@ async function sync(){
    if(current===user){clearTimeout(timer);timer=setTimeout(sync,dirty()?4000:20000)}
  }
 }
+let action='login';
 function panel(name){
  for(const id of ['guestPanel','mergePanel','userPanel'])$('#'+id).hidden=id!==name;
- $('#authError').textContent='';$('#myCode').hidden=true;$('#myCode').value='';
+ $('#authError').textContent='';
 }
-$('#account').onclick=()=>{panel(user?'userPanel':'guestPanel');$('#auth').showModal()};
-$('#auth').onclose=()=>{attempt++;staged=null;$('#code').value='';$('#myCode').value='';$('#myCode').hidden=true};
+function form(kind){
+ action=kind;panel('guestPanel');
+ const change=kind==='password',bind=kind==='bind',login=kind==='login';
+ $('#credentials').reset();
+ $('#username').readOnly=change;
+ $('#username').value=change?user.name:'';
+ $('#oldField').hidden=!change;$('#old').required=change;
+ $('#legacyField').hidden=!bind||!!user;$('#code').required=!$('#legacyField').hidden;
+ $('#password').autocomplete=login?'current-password':'new-password';
+ $('#pwdLabel').textContent=login?'密码':'新密码';
+ $('#signIn').textContent={login:'登录',register:'注册',bind:'确认绑定',password:'修改密码'}[kind];
+ $('#createAccount').hidden=!!user;
+ $('#createAccount').textContent=login?'注册新账号':'返回登录';
+ $('#bind').hidden=!login;
+ $('#tip').textContent=login?'首次使用请注册，原账号请用下方登录码绑定入口。':
+ change?'修改后其他设备需要重新登录。':(bind?'保留原进度，绑定后旧码立即失效。':'')+'用户名不区分大小写。请保存密码，目前不支持找回。';
+}
+$('#account').onclick=()=>{
+ if(user){
+   panel('userPanel');$('#who').textContent=user.name?'当前账号 · '+user.name:'旧码账号 · 绑定后可使用密码登录';
+   $('#manage').textContent=user.name?'修改密码':'绑定用户名和密码';
+ }else form('login');
+ $('#auth').showModal();
+};
+function revoke(code){if(code?.startsWith('s.'))return request('logout',code).catch(()=>{})}
+$('#auth').onclose=()=>{attempt++;revoke(staged?.code);staged=null;$('#credentials').reset()};
 $('#closeAuth').onclick=()=>$('#auth').close();
-async function login(create){
+$('#createAccount').onclick=()=>form(action==='login'?'register':'login');
+$('#bind').onclick=()=>form('bind');
+$('#manage').onclick=()=>form(user.name?'password':'bind');
+$('#credentials').onsubmit=async e=>{
+ e.preventDefault();
  const n=++attempt;
+ const kind=action;
  $('#authError').textContent='正在连接…';
+ $('#signIn').disabled=true;
  try{
-   const code=create?(await request('create')).code:$('#code').value.trim();
-   if(!/^[a-f0-9]{64}$/.test(code))throw Error('401');
-   const remote=await request('read',code);
-   if(n!==attempt)return;
-   staged={code,rev:remote.rev,base:new Map(remote.entries),create};
-   $('#mergeInfo').textContent=(create?'新账号已创建，下一步请保存登录码。':'登录成功。')+'云端有 '+remote.entries.length+' 条记录。';
+   const code=user?.code||(kind==='bind'?$('#code').value.trim():'');
+   const r=await request(kind,code,{name:$('#username').value,password:$('#password').value,old:$('#old').value});
+   if(n!==attempt){revoke(r.token);return}
+   $('#credentials').reset();
+   if(user){
+     user.code=r.token;user.name=r.name;cache();
+     $('#auth').close();status('已更新');sync();return;
+   }
+   staged={code:r.token,name:r.name,rev:r.rev,base:new Map(r.entries)};
+   $('#mergeInfo').textContent=r.name+' · 云端有 '+r.entries.length+' 条记录。';
    panel('mergePanel');
- }catch(e){if(n===attempt)$('#authError').textContent=e.message==='401'?'登录码无效，请检查后重试。':'连接失败，请稍后再试。'}
-}
-$('#createAccount').onclick=()=>login(true);
-$('#signIn').onclick=()=>login(false);
+ }catch(e){
+   if(n===attempt)$('#authError').textContent=({'400':'请检查用户名格式和密码长度。','401':kind==='bind'?'登录码无效或已绑定。':'用户名或密码不正确。','409':'用户名已使用或暂时无法注册。','429':'尝试次数过多，请五分钟后重试。'})[e.message]||'连接失败，请稍后重试。';
+ }finally{$('#signIn').disabled=false}
+};
 function activate(merge){
  const local=state;
  user=staged;staged=null;state=new Map(user.base);
  if(merge)for(const [k,v] of local)if(!state.has(k))state.set(k,v);
- $('#code').value='';panel('userPanel');
- if(user.create)$('#showCode').click();else $('#auth').close();
- resume();sync();
+ $('#auth').close();resume();sync();
 }
 $('#merge').onclick=()=>activate(true);
 $('#cloudOnly').onclick=()=>activate(false);
-$('#showCode').onclick=()=>{$('#myCode').hidden=false;$('#myCode').value=user.code;$('#myCode').select()};
 $('#retry').onclick=()=>{user.conflict=false;sync();$('#auth').close()};
 $('#logout').onclick=()=>{
  if(dirty()&&!confirm('仍有未同步记录。退出会丢弃这些修改，确定退出？'))return;
- clearTimeout(timer);user=null;
+ clearTimeout(timer);revoke(user.code);user=null;
  try{sessionStorage.removeItem(sessionKey)}catch{warn()}
  $('#auth').close();guest();status();resume();
 };
@@ -10455,3 +10492,4 @@ function render(){
 resume();status('正在连接…');if(user)sync();
 </script>
 </html>
+
